@@ -30,13 +30,46 @@ client ──HTTPS──> Cloudflare ──HTTPS :443──> nginx ──compose
 
 ## Requirements
 
-- Docker Engine 25 or newer with Docker Compose v2
-- `bash`, `curl`, `jq` and `openssl` on the host, for `setup.sh`
+- Docker Engine 25 or newer with Docker Compose 2.20.2 or newer
+- `bash`, `curl`, `jq`, `openssl` and `cmp` on the host, for `setup.sh`
 - API keys for xAI and refuseless
 - A domain on Cloudflare whose DNS record points to the machine running the
   stack and is proxied (orange cloud), with SSL/TLS encryption mode
   **Full (strict)** and **Authenticated Origin Pulls** enabled
 - Port 443 reachable from Cloudflare
+
+## Installing the requirements
+
+On a new server, run the script for its system. It installs what is missing
+of `curl`, `jq`, `openssl`, `cmp` and Docker Engine with the Compose and
+Buildx plugins, starts the Docker service and makes it start at boot.
+
+| System | Script |
+|---|---|
+| Debian 13 (trixie) | `./install/debian13.sh` |
+| Ubuntu 24.04 (noble) | `./install/ubuntu24.sh` |
+| Ubuntu 26.04 (resolute) | `./install/ubuntu26.sh` |
+| AlmaLinux 10 | `./install/alma10.sh` |
+| CentOS Stream 10 | `./install/centos10.sh` |
+| Rocky Linux 10 | `./install/rocky10.sh` |
+
+Run it as a user with `sudo` rights, or as root. It is safe to run again:
+when nothing is missing it changes nothing and needs no root rights.
+
+- **Docker comes from Docker's own package repository**, which the script
+  adds. A Docker that was installed another way, for example the
+  distribution's `docker.io`, is left unchanged and only checked.
+- **The docker group.** The script adds the user who runs it to the `docker`
+  group, so that `docker` and `./setup.sh` work without `sudo`. Log out and
+  back in afterwards. A member of that group has full control of Docker,
+  which is as much as root on the host.
+- **Nothing is removed.** When an installed package conflicts with Docker's
+  packages, the script stops and names the likely cause.
+- **AlmaLinux, CentOS Stream and Rocky Linux.** Docker's firewall rules need
+  `iptables` and kernel modules from the package `kernel-modules-extra`. The
+  script installs both, the second one for the kernel that is running. If
+  the repositories no longer have it for that kernel, the script stops and
+  tells you to install the current kernel and reboot.
 
 ## Setup
 
@@ -248,6 +281,8 @@ docker compose up -d --build
 | `compose.yaml` | The `litellm` and `nginx` services. |
 | `Dockerfile` | LiteLLM proxy image. |
 | `setup.sh` | Prepares `.env`, generates the model files, restarts the proxy. |
+| `install/*.sh` | Install the requirements on a server, one script per system. |
+| `install/common/` | Code shared by the install scripts. |
 | `configs/config.yaml` | Main LiteLLM config; includes the model files. |
 | `configs/models_*.yaml` | Generated model lists with API keys. Git-ignored. |
 | `nginx/default.conf.template` | nginx config, rendered with `LITELLM_DOMAIN` at container start. |
@@ -261,6 +296,7 @@ docker compose up -d --build
 |---|---|
 | `LITELLM_MASTER_KEY is not set, run ./setup.sh` | `.env` is missing or the key is empty. Run `./setup.sh`. |
 | `LITELLM_DOMAIN is not set in .env` | Set `LITELLM_DOMAIN` in `.env`. |
+| `permission denied while trying to connect to the docker API` | Your session does not have the `docker` group yet. Log out and back in after running the install script. |
 | `Error: XAI_API_KEY is not working` (or `REFUSELESS_API_KEY`) | The provider rejected the key or could not be reached. Check the key in `.env`. |
 | TLS handshake error or connection closed | The request did not come through Cloudflare, or its host name is not `LITELLM_DOMAIN`. Call the domain, not the server. |
 | Cloudflare `520` | nginx closed the connection: Authenticated Origin Pulls is not enabled for the zone in Cloudflare. |
