@@ -20,6 +20,9 @@ client ──HTTPS──> Cloudflare ──HTTPS :443──> nginx ──compose
   body unchanged, including streamed responses and WebSockets. Connections
   for any other host name, or to the bare IP address, are refused during the
   TLS handshake. Port 80 is not open.
+- nginx accepts connections **only from Cloudflare** (Authenticated Origin
+  Pulls): the client must present a certificate signed by Cloudflare's origin
+  pull CA. Anything else is closed without a response.
 - **litellm** is not reachable from the host. It reads `configs/config.yaml`,
   which includes one generated model file per provider.
 - **setup.sh** prepares `.env` and generates those model files from each
@@ -32,7 +35,7 @@ client ──HTTPS──> Cloudflare ──HTTPS :443──> nginx ──compose
 - API keys for xAI and refuseless
 - A domain on Cloudflare whose DNS record points to the machine running the
   stack and is proxied (orange cloud), with SSL/TLS encryption mode
-  **Full (strict)**
+  **Full (strict)** and **Authenticated Origin Pulls** enabled
 - Port 443 reachable from Cloudflare
 
 ## Setup
@@ -72,7 +75,12 @@ client ──HTTPS──> Cloudflare ──HTTPS :443──> nginx ──compose
 
    Cloudflare shows the private key only once. Both files are git-ignored.
 
-4. Run the setup script:
+4. Enable Authenticated Origin Pulls. In the Cloudflare dashboard open
+   **SSL/TLS → Origin Server** and turn on **Authenticated Origin Pulls**.
+   Do this before starting the stack: without it Cloudflare sends no client
+   certificate, nginx closes every connection and Cloudflare answers `520`.
+
+5. Run the setup script:
 
    ```bash
    ./setup.sh
@@ -81,7 +89,7 @@ client ──HTTPS──> Cloudflare ──HTTPS :443──> nginx ──compose
    It generates `LITELLM_MASTER_KEY` if it is empty and writes
    `configs/models_grok.yaml` and `configs/models_refuseless.yaml`.
 
-5. Start the stack:
+6. Start the stack:
 
    ```bash
    docker compose up -d --build --wait
@@ -109,12 +117,12 @@ List the models, using the master key from `.env`:
 curl https://llm.example.com/v1/models -H "Authorization: Bearer $LITELLM_MASTER_KEY"
 ```
 
-To test nginx directly from the machine itself, without going through
-Cloudflare, point the host name at localhost. `-k` is needed because only
-Cloudflare trusts the origin certificate:
+nginx cannot be tested directly, not even from the machine itself: it only
+accepts connections from Cloudflare. To see whether requests arrive, watch
+its log while calling the domain:
 
 ```bash
-curl -k --resolve llm.example.com:443:127.0.0.1 https://llm.example.com/health/liveliness
+docker compose logs -f nginx
 ```
 
 ## Using the proxy
@@ -188,10 +196,17 @@ docker compose up -d nginx
 - **Origin certificate.** `certs/origin.key` is a secret. If it leaks, revoke
   the certificate in the Cloudflare dashboard and create a new one. After
   replacing the files run `docker compose restart nginx`.
-- **Direct access to the server.** The origin certificate does not stop a
-  client from connecting straight to the server's IP address with the right
-  host name and ignoring the certificate warning. The master key is still
-  required to use the proxy.
+- **Only Cloudflare can connect.** nginx requires a client certificate
+  signed by Cloudflare's origin pull CA
+  (`nginx/cloudflare-origin-pull-ca.pem`, a public certificate). Connecting
+  straight to the server's IP address does not work, even with the right host
+  name. The zone-level certificate Cloudflare presents is shared by all
+  Cloudflare zones, so this proves that a request came through Cloudflare,
+  not that it came through your zone; the master key is still what
+  authorises a request.
+- **CA expiry.** Cloudflare's origin pull CA expires on 2029-11-01. Replace
+  `nginx/cloudflare-origin-pull-ca.pem` with the new one from Cloudflare's
+  documentation before then.
 - **Secrets stay out of git.** `.env` and `configs/models_*.yaml` hold API
   keys in plain text. They are git-ignored, created with mode `600`, and
   excluded from the Docker build context.
@@ -237,6 +252,7 @@ docker compose up -d --build
 | `configs/models_*.yaml` | Generated model lists with API keys. Git-ignored. |
 | `nginx/default.conf.template` | nginx config, rendered with `LITELLM_DOMAIN` at container start. |
 | `certs/origin.pem`, `certs/origin.key` | Cloudflare Origin Certificate and its private key. Git-ignored. |
+| `nginx/cloudflare-origin-pull-ca.pem` | Cloudflare's public origin pull CA, used to verify that a connection comes from Cloudflare. |
 | `.env.example` | Template for `.env`. |
 
 ## Troubleshooting
@@ -246,7 +262,8 @@ docker compose up -d --build
 | `LITELLM_MASTER_KEY is not set, run ./setup.sh` | `.env` is missing or the key is empty. Run `./setup.sh`. |
 | `LITELLM_DOMAIN is not set in .env` | Set `LITELLM_DOMAIN` in `.env`. |
 | `Error: XAI_API_KEY is not working` (or `REFUSELESS_API_KEY`) | The provider rejected the key or could not be reached. Check the key in `.env`. |
-| TLS handshake error or connection closed | The request's host name is not `LITELLM_DOMAIN`. Use the domain, not the IP address. |
+| TLS handshake error or connection closed | The request did not come through Cloudflare, or its host name is not `LITELLM_DOMAIN`. Call the domain, not the server. |
+| Cloudflare `520` | nginx closed the connection: Authenticated Origin Pulls is not enabled for the zone in Cloudflare. |
 | `nginx` keeps restarting | Usually the certificate files: `docker compose logs nginx` shows `cannot load certificate`. Check `certs/origin.pem` and `certs/origin.key`. |
 | Cloudflare `521` | nginx is not running, or port 443 is blocked by a firewall. |
 | Cloudflare `525` or `526` | TLS between Cloudflare and nginx failed: the origin certificate does not cover `LITELLM_DOMAIN`, has expired or was revoked. |

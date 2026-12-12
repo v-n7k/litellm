@@ -48,6 +48,21 @@ server {
     ssl_certificate     /etc/nginx/certs/origin.pem;
     ssl_certificate_key /etc/nginx/certs/origin.key;
 
+    # Authenticated Origin Pulls: accept only connections that present a
+    # client certificate signed by Cloudflare's origin pull CA, so the proxy
+    # cannot be reached by connecting to the server directly. Requires
+    # "Authenticated Origin Pulls" to be enabled for the zone in Cloudflare.
+    ssl_client_certificate /etc/nginx/cloudflare-origin-pull-ca.pem;
+    ssl_verify_client on;
+
+    # Close the connection without a response, instead of nginx's 400 error
+    # page, when the client certificate is invalid (495) or missing (496), or
+    # when plain HTTP is sent to this TLS port (497).
+    error_page 495 496 497 = @drop;
+    location @drop {
+        return 444;
+    }
+
     # Requests can carry large prompts, base64 encoded images and file
     # uploads.
     client_max_body_size 500m;

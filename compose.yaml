@@ -26,6 +26,9 @@ services:
       - ./nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       # Cloudflare Origin Certificate: certs/origin.pem and certs/origin.key
       - ./certs:/etc/nginx/certs:ro
+      # Public CA that signs the client certificate Cloudflare presents
+      # (Authenticated Origin Pulls).
+      - ./nginx/cloudflare-origin-pull-ca.pem:/etc/nginx/cloudflare-origin-pull-ca.pem:ro
     environment:
       LITELLM_DOMAIN: "${LITELLM_DOMAIN:?LITELLM_DOMAIN is not set in .env}"
     depends_on:
