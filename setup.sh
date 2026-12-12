@@ -8,6 +8,8 @@
 #        XAI_API_KEY        -> configs/models_grok.yaml
 #   3. Restart the litellm compose service if a model config changed and the
 #      service is running, so the proxy picks up the new model list.
+#   4. Check that the Cloudflare Origin Certificate is in certs/ and explain
+#      how to set it up when it is not.
 #
 # Safe to re-run. Never prints secret values.
 
@@ -17,6 +19,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="$ROOT_DIR/.env"
 ENV_EXAMPLE="$ROOT_DIR/.env.example"
 CONFIG_DIR="$ROOT_DIR/configs"
+CERT_FILE="$ROOT_DIR/certs/origin.pem"
+CERT_KEY_FILE="$ROOT_DIR/certs/origin.key"
 COMPOSE_SERVICE="litellm"
 
 info()  { printf '%s\n' "$*"; }
@@ -216,5 +220,39 @@ restart_proxy() {
 if [[ "$models_changed" -eq 1 ]]; then
   restart_proxy || failed=1
 fi
+
+# --- 4. TLS certificate -----------------------------------------------------------
+
+# nginx cannot start without the origin certificate and its key. Checked last
+# so the instructions are the final thing printed.
+check_certificate() {
+  local missing=() domain
+
+  [[ -s "$CERT_FILE" ]] || missing+=("${CERT_FILE#"$ROOT_DIR"/}")
+  [[ -s "$CERT_KEY_FILE" ]] || missing+=("${CERT_KEY_FILE#"$ROOT_DIR"/}")
+  [[ ${#missing[@]} -eq 0 ]] && return 0
+
+  domain="$(env_get LITELLM_DOMAIN)"
+
+  error "TLS certificate is not set up, missing: ${missing[*]}"
+  cat >&2 <<EOF
+
+  Cloudflare (dashboard, zone of ${domain:-your LITELLM_DOMAIN}):
+    1. DNS: A record for ${domain:-the domain} -> this server's IP, Proxied (orange cloud).
+    2. SSL/TLS > Overview: encryption mode "Full (strict)".
+    3. SSL/TLS > Origin Server > Create Certificate (PEM, host names must
+       cover ${domain:-the domain}). The private key is shown only once.
+    4. SSL/TLS > Origin Server: turn on "Authenticated Origin Pulls".
+
+  This host:
+    1. Save "Origin Certificate" as ${CERT_FILE#"$ROOT_DIR"/}
+    2. Save "Private Key"        as ${CERT_KEY_FILE#"$ROOT_DIR"/}
+    3. chmod 600 ${CERT_KEY_FILE#"$ROOT_DIR"/}
+    4. Allow inbound TCP 443, then: docker compose up -d --wait
+EOF
+  return 1
+}
+
+check_certificate || failed=1
 
 exit "$failed"
