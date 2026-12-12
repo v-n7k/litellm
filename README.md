@@ -191,7 +191,7 @@ Model names are the provider's model id with a prefix:
 | xAI | `claude-xai-` | `claude-xai-korG-4.5` |
 | refuseless | `claude-refuseless-` | `claude-refuseless-imiK-k3.1-pro` |
 
-The words `gpt`, `deepseek`, `glm`, `grok`, `kimi`, `openai` and `qwen` in the model id are written backwards with the last letter in upper case (`grok` becomes `korG`, `openai` becomes `ianepO`). The provider still receives the original id.
+The words `gpt`, `deepseek`, `glm`, `grok`, `kimi`, `llama`, `minimax`, `openai` and `qwen` in the model id are written backwards with the last letter in upper case (`grok` becomes `korG`, `openai` becomes `ianepO`). The provider still receives the original id.
 
 The key is accepted as `Authorization: Bearer <key>` or as `x-api-key: <key>`.
 
