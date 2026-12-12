@@ -6,6 +6,8 @@
 #      config from the provider's live model list:
 #        REFUSELESS_API_KEY -> configs/models_refuseless.yaml
 #        XAI_API_KEY        -> configs/models_grok.yaml
+#   3. Restart the litellm compose service if a model config changed and the
+#      service is running, so the proxy picks up the new model list.
 #
 # Safe to re-run. Never prints secret values.
 
@@ -15,11 +17,12 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="$ROOT_DIR/.env"
 ENV_EXAMPLE="$ROOT_DIR/.env.example"
 CONFIG_DIR="$ROOT_DIR/configs"
+COMPOSE_SERVICE="litellm"
 
 info()  { printf '%s\n' "$*"; }
 error() { printf 'Error: %s\n' "$*" >&2; }
 
-for cmd in curl jq openssl; do
+for cmd in curl jq openssl cmp; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     error "'$cmd' is required but not installed."
     exit 1
@@ -90,7 +93,8 @@ trap 'rm -f ${response:+"$response"} ${config_tmp:+"$config_tmp"}' EXIT
 # Loads the model list with the key stored under ENV_KEY in .env and rewrites
 # CONFIG_FILE with one LiteLLM entry per model. The list is read from
 # API_BASE/LIST_PATH (default "models"), from the LIST_FIELD array of the JSON
-# response (default "data", the OpenAI shape). Returns 0 when the file was
+# response (default "data", the OpenAI shape). Sets models_changed=1 when the
+# file content actually changed. Returns 0 when the file was
 # written or the key is not set (nothing to do), 1 when the key does not work.
 generate_models() {
   local label="$1" env_key="$2" api_base="$3" prefix="$4" config_file="$5"
@@ -159,16 +163,23 @@ generate_models() {
     return 1
   fi
 
-  mv "$config_tmp" "$config_file"
-  config_tmp=""
+  if [[ -f "$config_file" ]] && cmp -s "$config_tmp" "$config_file"; then
+    rm -f "$config_tmp"; config_tmp=""
+    info "${config_file#"$ROOT_DIR"/} is up to date ($written $label models)"
+  else
+    mv "$config_tmp" "$config_file"
+    config_tmp=""
+    models_changed=1
+    info "Wrote $written $label models to ${config_file#"$ROOT_DIR"/}"
+  fi
 
-  info "Wrote $written $label models to ${config_file#"$ROOT_DIR"/}"
   if [[ "$written" -ne "$total" ]]; then
     info "Note: skipped $((total - written)) of $total entries (duplicate or unsupported model id)."
   fi
 }
 
 failed=0
+models_changed=0
 
 generate_models "refuseless" REFUSELESS_API_KEY "https://api.refuseless.com/v1" \
   "claude-refuseless-" "$CONFIG_DIR/models_refuseless.yaml" || failed=1
@@ -177,5 +188,33 @@ generate_models "refuseless" REFUSELESS_API_KEY "https://api.refuseless.com/v1" 
 # video generation models) and wraps the list in "models" instead of "data".
 generate_models "xAI" XAI_API_KEY "https://api.x.ai/v1" \
   "claude-xai-" "$CONFIG_DIR/models_grok.yaml" "language-models" "models" || failed=1
+
+# --- 3. Restart the proxy -------------------------------------------------------
+
+# LiteLLM reads its config only at startup, so a running proxy keeps serving
+# the old model list until it is restarted.
+restart_proxy() {
+  local compose=(docker compose --project-directory "$ROOT_DIR")
+
+  if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+    info "Model configs changed. Docker Compose not found, restart the proxy yourself to apply them."
+    return 0
+  fi
+
+  if ! "${compose[@]}" ps --status running --services 2>/dev/null | grep -qx "$COMPOSE_SERVICE"; then
+    info "Model configs changed. The $COMPOSE_SERVICE service is not running, start it with: docker compose up -d"
+    return 0
+  fi
+
+  info "Model configs changed, restarting the $COMPOSE_SERVICE service..."
+  if ! "${compose[@]}" restart "$COMPOSE_SERVICE"; then
+    error "Could not restart the $COMPOSE_SERVICE service. Run: docker compose restart $COMPOSE_SERVICE"
+    return 1
+  fi
+}
+
+if [[ "$models_changed" -eq 1 ]]; then
+  restart_proxy || failed=1
+fi
 
 exit "$failed"
