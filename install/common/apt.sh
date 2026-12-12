@@ -9,27 +9,57 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # 1 once the package lists were refreshed in this run.
 APT_LISTS_FRESH=0
 
+# Run apt-get as root in a way that asks no questions.
 apt_get() {
+  # DEBIAN_FRONTEND=noninteractive: packages take the default answer instead
+  # of showing a configuration dialog.
+  #
   # DPkg::Lock::Timeout: when another apt or dpkg process is running, which is
   # common right after the first boot of a server, wait up to five minutes for
   # it instead of failing at once.
-  as_root env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 "$@"
+  #
+  # --force-confdef, --force-confold: when an update brings a new version of a
+  # configuration file that was changed on this system, keep the file as it is
+  # instead of asking.
+  as_root env DEBIAN_FRONTEND=noninteractive apt-get \
+    -o DPkg::Lock::Timeout=300 \
+    -o Dpkg::Options::=--force-confdef \
+    -o Dpkg::Options::=--force-confold \
+    "$@"
+}
+
+# Refresh the package lists: once per run, and once more after a repository
+# was added.
+apt_update() {
+  if [[ $APT_LISTS_FRESH -eq 0 ]]; then
+    apt_get update || return 1
+    APT_LISTS_FRESH=1
+  fi
 }
 
 pkg_installed() {
   [[ "$(dpkg-query --show --showformat='${db:Status-Status}' "$1" 2>/dev/null)" == "installed" ]]
 }
 
-# The package lists are refreshed once per run, before the first install, and
-# once more after a repository was added.
 pkg_install() {
-  if [[ $APT_LISTS_FRESH -eq 0 ]]; then
-    apt_get update || return 1
-    APT_LISTS_FRESH=1
-  fi
+  apt_update || return 1
   # --no-remove: stop instead of removing a package that conflicts with the
   # ones to install.
   apt_get install -y --no-remove "$@"
+}
+
+# The same as "apt update" followed by "apt upgrade -y". Nothing is removed.
+pkg_upgrade() {
+  apt_update || return 1
+  # --with-new-pkgs: also install packages that an update newly depends on.
+  # Kernel updates come that way. "apt upgrade" does the same.
+  apt_get upgrade -y --with-new-pkgs
+}
+
+# True when an installed update asks for a reboot. Debian and Ubuntu mark that
+# with this file, for example after a kernel update.
+reboot_pending() {
+  [[ -e /run/reboot-required ]]
 }
 
 # Add Docker's apt repository the way Docker's documentation does. Its signing

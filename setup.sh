@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 #
 # Prepare the local LiteLLM setup:
-#   1. Make sure .env exists and has a LITELLM_MASTER_KEY.
-#   2. For each provider whose API key is set in .env, regenerate its model
+#   1. Check that the host has the programs this project needs. When some are
+#      missing, offer to run the install script of this system (install/*.sh).
+#   2. Make sure .env exists and has a LITELLM_MASTER_KEY.
+#   3. For each provider whose API key is set in .env, regenerate its model
 #      config from the provider's live model list:
 #        REFUSELESS_API_KEY -> configs/models_refuseless.yaml
 #        XAI_API_KEY        -> configs/models_grok.yaml
-#   3. Restart the litellm compose service if a model config changed and the
+#   4. Restart the litellm compose service if a model config changed and the
 #      service is running, so the proxy picks up the new model list.
-#   4. Check that the Cloudflare Origin Certificate is in certs/ and explain
+#   5. Check that the Cloudflare Origin Certificate is in certs/ and explain
 #      how to set it up when it is not.
+#   6. Say so when Docker does not answer to the user who runs this script.
 #
 # Safe to re-run. Never prints secret values.
 
@@ -26,12 +29,82 @@ COMPOSE_SERVICE="litellm"
 info()  { printf '%s\n' "$*"; }
 error() { printf 'Error: %s\n' "$*" >&2; }
 
-for cmd in curl jq openssl cmp; do
-  if ! command -v "$cmd" >/dev/null 2>&1; then
-    error "'$cmd' is required but not installed."
-    exit 1
+# --- 1. Requirements ------------------------------------------------------------
+
+# Fill the array "missing" with what the host lacks: the programs this script
+# runs, and Docker with its Compose plugin, which runs the project.
+missing=()
+find_missing() {
+  local cmd
+
+  missing=()
+  for cmd in curl jq openssl cmp docker; do
+    command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+  done
+  if command -v docker >/dev/null 2>&1 && ! docker compose version >/dev/null 2>&1; then
+    missing+=("docker compose")
   fi
-done
+}
+
+# Print the install script for this system, as a path relative to this
+# directory, or nothing when there is none. The scripts are named after ID and
+# the first part of VERSION_ID in /etc/os-release, with "almalinux" shortened
+# to "alma": install/debian13.sh, install/alma10.sh.
+install_script() {
+  local id version script
+
+  [[ -r /etc/os-release ]] || return 0
+  # The file is a list of shell variable assignments. It is read in a subshell
+  # so that its variables do not end up in this script.
+  # shellcheck disable=SC1091
+  id="$( . /etc/os-release && printf '%s' "${ID:-}" )" || return 0
+  # shellcheck disable=SC1091
+  version="$( . /etc/os-release && printf '%s' "${VERSION_ID:-}" )" || return 0
+  [[ -n "$id" && -n "$version" ]] || return 0
+
+  script="install/${id/#almalinux/alma}${version%%.*}.sh"
+  if [[ -f "$ROOT_DIR/$script" ]]; then
+    printf '%s' "$script"
+  fi
+}
+
+# Stop unless the host has everything. When something is missing and there is
+# an install script for this system, ask first whether to run it.
+check_requirements() {
+  local script list answer item
+
+  find_missing
+  [[ ${#missing[@]} -eq 0 ]] && return 0
+
+  script="$(install_script)"
+
+  # Ask only when there is somebody to answer: standard input is a terminal.
+  if [[ -n "$script" && -t 0 ]]; then
+    list="$(printf '%s, ' "${missing[@]}")"
+    info "Missing on this system: ${list%, }"
+    read -r -p "Run $script to install them? It uses sudo and first upgrades all packages of the system. [y/N] " answer || answer=""
+    if [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+      info ""
+      if ! CALLED_FROM_SETUP=1 bash "$ROOT_DIR/$script"; then
+        error "$script did not finish. Solve what it reported, then run ./setup.sh again."
+        exit 1
+      fi
+      info ""
+      find_missing
+      [[ ${#missing[@]} -eq 0 ]] && return 0
+    fi
+  fi
+
+  for item in "${missing[@]}"; do
+    error "'$item' is required but not installed."
+  done
+  if [[ -n "$script" && ! -t 0 ]]; then
+    error "To install what is missing run: ./$script"
+  fi
+  exit 1
+}
+
+check_requirements
 
 # Print the value of KEY from .env (empty if missing). The file is parsed, not
 # sourced, so nothing in it gets executed. Surrounding quotes are stripped.
@@ -67,7 +140,7 @@ env_set() {
   mv "$tmp" "$ENV_FILE"
 }
 
-# --- 1. Fix .env --------------------------------------------------------------
+# --- 2. Fix .env --------------------------------------------------------------
 
 if [[ ! -f "$ENV_FILE" ]]; then
   if [[ ! -f "$ENV_EXAMPLE" ]]; then
@@ -86,7 +159,7 @@ else
   info "LITELLM_MASTER_KEY already set"
 fi
 
-# --- 2. Provider model configs --------------------------------------------------
+# --- 3. Provider model configs --------------------------------------------------
 
 response=""
 config_tmp=""
@@ -193,19 +266,19 @@ generate_models "refuseless" REFUSELESS_API_KEY "https://api.refuseless.com/v1" 
 generate_models "xAI" XAI_API_KEY "https://api.x.ai/v1" \
   "claude-xai-" "$CONFIG_DIR/models_grok.yaml" "language-models" "models" || failed=1
 
-# --- 3. Restart the proxy -------------------------------------------------------
+# --- 4. Restart the proxy -------------------------------------------------------
 
 # LiteLLM reads its config only at startup, so a running proxy keeps serving
 # the old model list until it is restarted.
 restart_proxy() {
   local compose=(docker compose --project-directory "$ROOT_DIR")
+  local running
 
-  if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
-    info "Model configs changed. Docker Compose not found, restart the proxy yourself to apply them."
-    return 0
-  fi
-
-  if ! "${compose[@]}" ps --status running --services 2>/dev/null | grep -qx "$COMPOSE_SERVICE"; then
+  # The list is stored first and searched afterwards. In a pipeline grep -q
+  # stops reading at the first match, which can make docker compose fail and,
+  # with pipefail, the whole pipeline with it.
+  running="$("${compose[@]}" ps --status running --services 2>/dev/null)" || running=""
+  if ! grep -qx "$COMPOSE_SERVICE" <<<"$running"; then
     info "Model configs changed. The $COMPOSE_SERVICE service is not running, start it with: docker compose up -d"
     return 0
   fi
@@ -221,10 +294,10 @@ if [[ "$models_changed" -eq 1 ]]; then
   restart_proxy || failed=1
 fi
 
-# --- 4. TLS certificate -----------------------------------------------------------
+# --- 5. TLS certificate -----------------------------------------------------------
 
-# nginx cannot start without the origin certificate and its key. Checked last
-# so the instructions are the final thing printed.
+# nginx cannot start without the origin certificate and its key. Checked after
+# the model configs so the instructions come at the end of the output.
 check_certificate() {
   local missing=() domain
 
@@ -254,5 +327,35 @@ EOF
 }
 
 check_certificate || failed=1
+
+# --- 6. Docker for this user --------------------------------------------------------
+
+# The docker compose commands of this project are run as the user who runs
+# this script. Say so when Docker does not answer to that user yet. It is a
+# note, not an error: the steps above also work without Docker.
+docker_note() {
+  local user script
+
+  docker version >/dev/null 2>&1 && return 0
+  user="$(id -un)"
+
+  # Groups are read at login. A session that was open when the user joined the
+  # docker group, which the install script makes the user do, does not have
+  # the group yet. "id -nG USER" reads the group database, "id -nG" lists the
+  # groups of this session.
+  if [[ $EUID -ne 0 && " $(id -nG "$user") " == *" docker "* && " $(id -nG) " != *" docker "* ]]; then
+    info "Note: log out and back in before you run docker commands. User $user is in the docker group, but this session was opened before that."
+    return 0
+  fi
+
+  script="$(install_script)"
+  if [[ -n "$script" ]]; then
+    info "Note: Docker does not answer to user $user. ./$script starts the Docker service and adds the user to the docker group."
+  else
+    info "Note: Docker does not answer to user $user. Start the Docker service and allow the user to use it."
+  fi
+}
+
+docker_note
 
 exit "$failed"

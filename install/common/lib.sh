@@ -16,10 +16,20 @@
 #
 #   pkg_installed PACKAGE    true when the package is installed
 #   pkg_install PACKAGE...   install packages
+#   pkg_upgrade              upgrade all packages of the system
 #   docker_repo_setup        add Docker's package repository
 #   docker_firewall_setup    optional: install what Docker's firewall rules
 #                            need on this kind of system. It is called before
 #                            Docker is installed.
+#   reboot_pending           optional: true when installed updates take effect
+#                            only after a reboot
+#
+# The package manager is always called with -y, so the scripts ask no
+# questions. The only prompt that can appear is sudo asking for the password.
+#
+# setup.sh runs an install script with CALLED_FROM_SETUP=1 in the environment.
+# The script then leaves out the hints about the next step, which setup.sh
+# gives itself.
 
 INSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -36,6 +46,8 @@ TOOLS=("curl:curl" "jq:jq" "openssl:openssl" "cmp:diffutils")
 DOCKER_PACKAGES=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin)
 
 # Set while the script runs.
+SUDO_USED=0                # 1: sudo was called in this run
+SYSTEM_UPGRADED=0          # 1: the packages of the system were upgraded in this run
 DOCKER_UNMANAGED=0         # 1: the docker command is not from Docker's packages
 DOCKER_ENGINE_VERSION=""
 DOCKER_COMPOSE_VERSION=""
@@ -60,6 +72,7 @@ as_root() {
   if [[ $EUID -eq 0 ]]; then
     "$@"
   elif have sudo; then
+    SUDO_USED=1
     sudo "$@"
   else
     error "Root rights are needed to run: $*"
@@ -119,6 +132,20 @@ version_ge() {
   return 0
 }
 
+# Install packages. These scripts are mostly run on a new server, where
+# updates are waiting, so all packages of the system are upgraded before the
+# first install of a run. A run that finds nothing missing installs nothing
+# and upgrades nothing.
+install_packages() {
+  if [[ $SYSTEM_UPGRADED -eq 0 ]]; then
+    info "Upgrading the packages of the system"
+    pkg_upgrade || die "Could not upgrade the packages of the system."
+    SYSTEM_UPGRADED=1
+  fi
+  info "Installing: $*"
+  pkg_install "$@"
+}
+
 # --- 1. Programs that setup.sh runs ---------------------------------------------
 
 ensure_tools() {
@@ -144,8 +171,7 @@ ensure_tools() {
   fi
 
   if [[ ${#missing[@]} -gt 0 ]]; then
-    info "Installing: ${missing[*]}"
-    pkg_install "${missing[@]}" || die "Could not install: ${missing[*]}"
+    install_packages "${missing[@]}" || die "Could not install: ${missing[*]}"
   fi
 }
 
@@ -176,8 +202,7 @@ ensure_docker_packages() {
 
   info "Docker packages: missing ${missing[*]}"
   docker_repo_setup
-  info "Installing: ${missing[*]}"
-  if ! pkg_install "${missing[@]}"; then
+  if ! install_packages "${missing[@]}"; then
     error "Could not install: ${missing[*]}"
     error "If the package manager reports a conflict, an unofficial Docker package is"
     error "installed (docker.io, podman-docker, containerd, runc). Remove it and run this"
@@ -254,6 +279,13 @@ ensure_docker_service() {
   info "Docker service: ${changed:-running}"
 }
 
+# True when the user is a member of the docker group in the group database.
+# The groups of a session that is already open are a different matter: a
+# session reads them once, at login.
+in_docker_group() {
+  [[ " $(id -nG "$1" 2>/dev/null) " == *" docker "* ]]
+}
+
 # Let the person who runs this script use Docker without sudo: setup.sh and
 # the docker compose commands in the README are run that way. A member of the
 # docker group has full control of Docker, which is as much as root on this
@@ -268,13 +300,87 @@ ensure_docker_group() {
     return 0
   fi
 
-  if [[ " $(id -nG "$DOCKER_GROUP_USER") " == *" docker "* ]]; then
-    info "User $DOCKER_GROUP_USER: in the docker group"
-  else
-    as_root usermod -aG docker "$DOCKER_GROUP_USER"
-    DOCKER_GROUP_ADDED=1
-    info "User $DOCKER_GROUP_USER: added to the docker group"
+  # Docker's packages create the group. A Docker that was installed another
+  # way may have left it out.
+  if ! getent group docker >/dev/null 2>&1; then
+    as_root groupadd --system docker || die "Could not create the group docker."
+    info "Group docker: created"
   fi
+
+  if in_docker_group "$DOCKER_GROUP_USER"; then
+    info "User $DOCKER_GROUP_USER: in the docker group"
+    return 0
+  fi
+
+  as_root usermod -aG docker "$DOCKER_GROUP_USER" \
+    || die "Could not add user $DOCKER_GROUP_USER to the docker group."
+  if ! in_docker_group "$DOCKER_GROUP_USER"; then
+    die "User $DOCKER_GROUP_USER is still not in the docker group after: usermod -aG docker $DOCKER_GROUP_USER"
+  fi
+  DOCKER_GROUP_ADDED=1
+  info "User $DOCKER_GROUP_USER: added to the docker group"
+}
+
+# Print how a command can be run as the user who is to use Docker, with the
+# groups that a new login of that user gets. Only such a command tells whether
+# Docker will work in the user's next session: the current session may have
+# been opened before the user joined the docker group.
+#
+#   direct  this session has those groups already, or the user is root
+#   sg      sg runs a command with a group that the user is a member of. Not
+#           every system has it: Ubuntu 26.04 does not.
+#   sudo    sudo -u runs a command as the user, with the user's groups as
+#           they are now. Only for root and for a run that has called sudo
+#           already, so that a run that changes nothing never calls sudo.
+#           -n: only if sudo does not have to ask for a password.
+#   none    there is no way from this session
+docker_access_method() {
+  local user="$1"
+
+  if [[ $EUID -eq 0 && -z "$DOCKER_GROUP_USER" ]]; then
+    echo direct
+  elif [[ $EUID -ne 0 && " $(id -nG) " == *" docker "* ]]; then
+    echo direct
+  elif [[ $EUID -ne 0 ]] && have sg && sg docker -c true >/dev/null 2>&1; then
+    echo sg
+  elif [[ $EUID -eq 0 || $SUDO_USED -eq 1 ]] && have sudo && sudo -n -u "$user" true >/dev/null 2>&1; then
+    echo sudo
+  else
+    echo none
+  fi
+}
+
+# Stop unless Docker answers to the user. Being in the docker group is what
+# should give access. This checks the result, not only the group.
+check_docker_access() {
+  local user="${DOCKER_GROUP_USER:-root}" method output="" reason status=0
+  local socket=/var/run/docker.sock
+
+  # The Docker service is asked for its version. Only the error messages are
+  # kept, the version itself is not needed.
+  method="$(docker_access_method "$user")"
+  case "$method" in
+    direct) output="$(docker version 2>&1 >/dev/null)" || status=$? ;;
+    sg)     output="$(sg docker -c "docker version" 2>&1 >/dev/null)" || status=$? ;;
+    sudo)   output="$(sudo -n -u "$user" docker version 2>&1 >/dev/null)" || status=$? ;;
+    *)
+      info "User $user: whether Docker answers cannot be checked from this session. After the next login run: docker version"
+      return 0
+      ;;
+  esac
+
+  if [[ $status -eq 0 ]]; then
+    info "User $user: can use Docker"
+    return 0
+  fi
+
+  reason="${output##*$'\n'}"
+  error "User $user cannot use Docker: ${reason:-the docker command failed without a message}"
+  if [[ "$output" == *"ermission denied"* && -S "$socket" ]]; then
+    error "The user is in the docker group, but the Docker socket $socket belongs to $(stat -L -c '%U:%G with mode %a' "$socket" 2>/dev/null)."
+    error "Docker gives the socket to the group docker when it starts: check the \"group\" setting in /etc/docker/daemon.json, or restart Docker."
+  fi
+  exit 1
 }
 
 # --- 3. Result ------------------------------------------------------------------
@@ -282,6 +388,15 @@ ensure_docker_group() {
 report() {
   info ""
   info "Ready: Docker Engine $DOCKER_ENGINE_VERSION, Docker Compose $DOCKER_COMPOSE_VERSION, curl, jq, openssl, cmp."
+
+  if declare -F reboot_pending >/dev/null && reboot_pending; then
+    info "A reboot is pending: installed updates, for example a new kernel, take effect only after it. Reboot when it suits you: sudo reboot"
+  fi
+
+  # setup.sh goes on by itself and gives the hints below at its own end.
+  if [[ -n "${CALLED_FROM_SETUP:-}" ]]; then
+    return 0
+  fi
 
   # Groups are read at login, so a session that was open before the user
   # joined the docker group does not have it yet. "id -nG" without a user name
@@ -308,5 +423,6 @@ install_dependencies() {
   check_docker
   ensure_docker_service
   ensure_docker_group
+  check_docker_access
   report
 }

@@ -53,23 +53,34 @@ Buildx plugins, starts the Docker service and makes it start at boot.
 | CentOS Stream 10 | `./install/centos10.sh` |
 | Rocky Linux 10 | `./install/rocky10.sh` |
 
-Run it as a user with `sudo` rights, or as root. It is safe to run again:
-when nothing is missing it changes nothing and needs no root rights.
+`./setup.sh` can do this for you: when it finds something missing, it asks
+whether to run the script for the system it is on.
 
+Run the script as a user with `sudo` rights, or as root. It asks no
+questions; the only prompt can be `sudo` asking for your password. It is safe
+to run again: when nothing is missing it changes nothing and needs no root
+rights.
+
+- **The system is upgraded first.** Before the script installs anything, it
+  upgrades all packages of the system, with `apt-get upgrade` or
+  `dnf upgrade`, as you would on a new server. When a reboot is pending
+  afterwards, for example for a new kernel, the script says so at its end.
 - **Docker comes from Docker's own package repository**, which the script
   adds. A Docker that was installed another way, for example the
   distribution's `docker.io`, is left unchanged and only checked.
 - **The docker group.** The script adds the user who runs it to the `docker`
-  group, so that `docker` and `./setup.sh` work without `sudo`. Log out and
-  back in afterwards. A member of that group has full control of Docker,
-  which is as much as root on the host.
+  group, so that `docker` and `./setup.sh` work without `sudo`, and checks
+  that Docker really answers to that user. Log out and back in afterwards: a
+  session that is already open does not get the new group. A member of that
+  group has full control of Docker, which is as much as root on the host.
 - **Nothing is removed.** When an installed package conflicts with Docker's
   packages, the script stops and names the likely cause.
 - **AlmaLinux, CentOS Stream and Rocky Linux.** Docker's firewall rules need
   `iptables` and kernel modules from the package `kernel-modules-extra`. The
-  script installs both, the second one for the kernel that is running. If
-  the repositories no longer have it for that kernel, the script stops and
-  tells you to install the current kernel and reboot.
+  script installs both, the second one for the running kernel and for the
+  kernel of the next boot. If the repositories no longer have it for the
+  running kernel, the script installs it for the newest kernel, stops and
+  asks you to reboot and run it again.
 
 ## Setup
 
@@ -121,6 +132,13 @@ when nothing is missing it changes nothing and needs no root rights.
 
    It generates `LITELLM_MASTER_KEY` if it is empty and writes
    `configs/models_grok.yaml` and `configs/models_refuseless.yaml`.
+
+   When `curl`, `jq`, `openssl`, `cmp` or Docker are missing, it first asks
+   whether to run the install script for this system, see
+   [Installing the requirements](#installing-the-requirements). Answer `y`
+   and it installs them and carries on; answer `n` and it stops. If the
+   install added you to the `docker` group, log out and back in before the
+   next step.
 
 6. Start the stack:
 
@@ -280,7 +298,7 @@ docker compose up -d --build
 |---|---|
 | `compose.yaml` | The `litellm` and `nginx` services. |
 | `Dockerfile` | LiteLLM proxy image. |
-| `setup.sh` | Prepares `.env`, generates the model files, restarts the proxy. |
+| `setup.sh` | Checks the requirements, prepares `.env`, generates the model files, restarts the proxy. |
 | `install/*.sh` | Install the requirements on a server, one script per system. |
 | `install/common/` | Code shared by the install scripts. |
 | `configs/config.yaml` | Main LiteLLM config; includes the model files. |
@@ -296,7 +314,8 @@ docker compose up -d --build
 |---|---|
 | `LITELLM_MASTER_KEY is not set, run ./setup.sh` | `.env` is missing or the key is empty. Run `./setup.sh`. |
 | `LITELLM_DOMAIN is not set in .env` | Set `LITELLM_DOMAIN` in `.env`. |
-| `permission denied while trying to connect to the docker API` | Your session does not have the `docker` group yet. Log out and back in after running the install script. |
+| `'jq' is required but not installed` (or another program) | Run the install script for your system, or run `./setup.sh` on a terminal and answer `y`. |
+| `permission denied while trying to connect to the docker API` | Your user is not in the `docker` group, or your session was opened before it joined. Run the install script for your system, then log out and back in. |
 | `Error: XAI_API_KEY is not working` (or `REFUSELESS_API_KEY`) | The provider rejected the key or could not be reached. Check the key in `.env`. |
 | TLS handshake error or connection closed | The request did not come through Cloudflare, or its host name is not `LITELLM_DOMAIN`. Call the domain, not the server. |
 | Cloudflare `520` | nginx closed the connection: Authenticated Origin Pulls is not enabled for the zone in Cloudflare. |

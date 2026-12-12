@@ -2,7 +2,9 @@
 #
 # Install what this project needs on a Debian 13 (trixie) host: curl, jq,
 # openssl, cmp and Docker Engine with the Compose and Buildx plugins. Only
-# what is missing gets installed, so the script is safe to run again.
+# what is missing gets installed, so the script is safe to run again. Before
+# the first install all packages of the system are upgraded. No questions are
+# asked.
 #
 # Usage: ./install/debian13.sh
 #

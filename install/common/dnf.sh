@@ -14,6 +14,36 @@ pkg_install() {
   as_root dnf install -y "$@"
 }
 
+# The same as "dnf upgrade -y".
+pkg_upgrade() {
+  # --refresh: download the package lists again instead of using stored ones,
+  # as "apt update" does on Debian.
+  as_root dnf upgrade -y --refresh
+}
+
+# Print the kernel that was installed last, the way "uname -r" names it. It is
+# the kernel that the system starts at the next boot. Nothing is printed when
+# the kernel is not a package of this system, as in a container.
+last_installed_kernel() {
+  rpm -q kernel-core >/dev/null 2>&1 || return 0
+  # "rpm -q --last" lists the newest installation first, as
+  # "kernel-core-VERSION  DATE".
+  rpm -q --last kernel-core | awk 'NR == 1 { sub(/^kernel-core-/, "", $1); print $1 }'
+}
+
+# True when the system starts another kernel at the next boot than the one
+# that is running: an update installed a new kernel.
+reboot_pending() {
+  local kernel next
+
+  kernel="$(uname -r)"
+  # In a container the running kernel belongs to the host.
+  rpm -qf "/lib/modules/$kernel" >/dev/null 2>&1 || return 1
+
+  next="$(last_installed_kernel)"
+  [[ -n "$next" && "$next" != "$kernel" ]]
+}
+
 # Add Docker's dnf repository: the repository file that Docker publishes. dnf
 # downloads the signing key named in that file over HTTPS on the first
 # install, and -y accepts it.
@@ -34,14 +64,17 @@ docker_repo_setup() {
   printf '%s\n' "$repo" | write_root_file /etc/yum.repos.d/docker-ce.repo
 }
 
-# True when a kernel module is loaded, or can be loaded, into the given kernel.
+# True when a kernel module is loaded, or can be loaded, into the running
+# kernel, whose name is given.
 kernel_module_available() {
   [[ -d "/sys/module/$2" ]] || modinfo -k "$1" "$2" >/dev/null 2>&1
 }
 
-# Make sure the running kernel has the modules that iptables needs.
+# Make sure that the kernel has the modules that iptables needs: the running
+# kernel, so that Docker can start now, and the kernel of the next boot, so
+# that Docker still starts after it.
 ensure_firewall_modules() {
-  local kernel module missing=()
+  local kernel next module missing=()
 
   kernel="$(uname -r)"
 
@@ -67,19 +100,30 @@ ensure_firewall_modules() {
     return 0
   fi
 
-  info "Installing: kernel-modules-extra for the running kernel $kernel"
-  if pkg_install "kernel-modules-extra-uname-r = $kernel"; then
+  # The package for exactly the running kernel. Asked for by its plain name,
+  # dnf would pick the one for the newest kernel.
+  if install_packages "kernel-modules-extra-uname-r = $kernel"; then
+    # The upgrade of the system may have installed a newer kernel. It needs
+    # its own package, or Docker does not start after the next boot.
+    next="$(last_installed_kernel)"
+    if [[ -n "$next" && "$next" != "$kernel" ]] && ! modinfo -k "$next" nft_compat >/dev/null 2>&1; then
+      install_packages "kernel-modules-extra-uname-r = $next" \
+        || die "Could not install kernel-modules-extra for the kernel $next, which starts at the next boot."
+    fi
     return 0
   fi
 
-  error "Docker needs the kernel modules ${missing[*]}. They are in the package"
-  error "kernel-modules-extra, which the repositories no longer have for the running"
-  error "kernel $kernel."
+  # The repositories keep the package only for recent kernels, and the running
+  # one is too old. The upgrade has installed the newest kernel: give that one
+  # the modules and ask for a reboot into it.
+  info "The repositories have no kernel-modules-extra for the running kernel $kernel, only for newer kernels."
+  install_packages kernel-modules-extra || die "Could not install: kernel-modules-extra"
+
+  error "Docker cannot start on the running kernel $kernel: it lacks the kernel modules ${missing[*]}."
   cat >&2 <<EOF
 
-  Install the current kernel together with that package and reboot:
+  The newest kernel is installed now, together with these modules. Start it:
 
-    sudo dnf install kernel-modules-extra
     sudo reboot
 
   Then run this script again.
@@ -96,9 +140,9 @@ EOF
 # kernel-modules-extra, but that is not enough. dnf can be set up to skip
 # recommended packages. And when it installs them it takes the newest
 # kernel-modules-extra, which belongs to the newest kernel: on a host that
-# runs an older kernel dnf then installs a new kernel, and Docker cannot start
-# before a reboot. So the package for the running kernel is installed here,
-# before iptables and Docker. With it in place dnf adds no other kernel.
+# runs an older kernel Docker then cannot start before a reboot. So the
+# package for the running kernel is installed here, before iptables and
+# Docker.
 docker_firewall_setup() {
   # A Docker service that is running has what it needs.
   if systemctl is-active --quiet docker.service 2>/dev/null; then
@@ -111,7 +155,6 @@ docker_firewall_setup() {
     info "iptables: found"
   else
     info "iptables: missing"
-    info "Installing: iptables"
-    pkg_install iptables || die "Could not install: iptables"
+    install_packages iptables || die "Could not install: iptables"
   fi
 }
