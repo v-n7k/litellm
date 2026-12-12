@@ -15,4 +15,4 @@ WORKDIR /app
 EXPOSE 4000
 
 # Run LiteLLM proxy using the mounted config file
-CMD ["litellm", "--config", "/app/configs/config.yaml", "--port", "4000"]
+CMD ["litellm", "--config", "/app/config.yaml", "--port", "4000"]
