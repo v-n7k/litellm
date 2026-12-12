@@ -1,0 +1,8 @@
+# The Dockerfile copies nothing from the build context: the image is built from
+# upstream images and packages only, and configs are mounted at runtime.
+# Exclude everything so secrets (.env, configs/models_*.yaml) can never end up
+# in the build context or in an image layer.
+#
+# If the Dockerfile later needs a file from the project, allow it explicitly:
+#   !path/to/file
+*
