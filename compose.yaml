@@ -7,5 +7,4 @@ services:
       - ./configs:/app:ro
     environment:
       LITELLM_MASTER_KEY: "${LITELLM_MASTER_KEY:?LITELLM_MASTER_KEY is not set, run ./setup.sh}"
-      PROXY_BASE_URL: "${LITELLM_PROXY_BASE_URL}"
     restart: unless-stopped
