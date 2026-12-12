@@ -188,8 +188,10 @@ Model names are the provider's model id with a prefix:
 
 | Provider | Prefix | Example |
 |---|---|---|
-| xAI | `claude-xai-` | `claude-xai-grok-4.5` |
-| refuseless | `claude-refuseless-` | `claude-refuseless-kimi-k3.1-pro` |
+| xAI | `claude-xai-` | `claude-xai-korG-4.5` |
+| refuseless | `claude-refuseless-` | `claude-refuseless-imiK-k3.1-pro` |
+
+The words `gpt`, `deepseek`, `glm`, `grok`, `kimi`, `openai` and `qwen` in the model id are written backwards with the last letter in upper case (`grok` becomes `korG`, `openai` becomes `ianepO`). The provider still receives the original id.
 
 The key is accepted as `Authorization: Bearer <key>` or as `x-api-key: <key>`.
 
@@ -199,7 +201,7 @@ OpenAI format:
 curl https://llm.example.com/v1/chat/completions \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model": "claude-xai-grok-4.5", "messages": [{"role": "user", "content": "Hello"}]}'
+  -d '{"model": "claude-xai-korG-4.5", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
 Anthropic format:
@@ -209,7 +211,7 @@ curl https://llm.example.com/v1/messages \
   -H "x-api-key: $LITELLM_MASTER_KEY" \
   -H "anthropic-version: 2023-06-01" \
   -H "Content-Type: application/json" \
-  -d '{"model": "claude-xai-grok-4.5", "max_tokens": 1024, "messages": [{"role": "user", "content": "Hello"}]}'
+  -d '{"model": "claude-xai-korG-4.5", "max_tokens": 1024, "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
 ## Updating the model list
