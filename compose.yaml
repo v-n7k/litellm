@@ -1,8 +1,6 @@
 services:
   litellm:
     build: .
-    ports:
-      - "${LITELLM_PROXY_PORT:-4000}:4000"
     volumes:
       - ./configs:/app:ro
     environment:
