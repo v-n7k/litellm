@@ -21,9 +21,11 @@ services:
   nginx:
     image: nginx:1.30.9-alpine
     ports:
-      - "80:80"
+      - "443:443"
     volumes:
       - ./nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      # Cloudflare Origin Certificate: certs/origin.pem and certs/origin.key
+      - ./certs:/etc/nginx/certs:ro
     environment:
       LITELLM_DOMAIN: "${LITELLM_DOMAIN:?LITELLM_DOMAIN is not set in .env}"
     depends_on:

@@ -1,3 +1,5 @@
 .env
 configs/models_grok.yaml
 configs/models_refuseless.yaml
+certs/*
+!certs/.gitkeep

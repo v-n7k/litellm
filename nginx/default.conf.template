@@ -22,18 +22,31 @@ map $http_upgrade $connection_upgrade {
     ''      '';
 }
 
-# Catch-all: any request whose Host is not LITELLM_DOMAIN, including requests
-# made to the bare IP address. 444 closes the connection without sending a
-# response.
+# TLS is terminated here with a Cloudflare Origin Certificate. Cloudflare is
+# the only client that trusts it, so the domain must be proxied through
+# Cloudflare with SSL/TLS mode "Full (strict)".
+ssl_protocols TLSv1.2 TLSv1.3;
+ssl_session_cache shared:SSL:10m;
+ssl_session_timeout 1d;
+
+# Catch-all: any connection that is not for LITELLM_DOMAIN, including
+# connections made to the bare IP address. The TLS handshake is refused, so no
+# certificate is shown. A request that completes the handshake with the right
+# server name but then sends a different Host header gets 444, which closes
+# the connection without sending a response.
 server {
-    listen 80 default_server;
+    listen 443 ssl default_server;
     server_name _;
+    ssl_reject_handshake on;
     return 444;
 }
 
 server {
-    listen 80;
+    listen 443 ssl;
     server_name ${LITELLM_DOMAIN};
+
+    ssl_certificate     /etc/nginx/certs/origin.pem;
+    ssl_certificate_key /etc/nginx/certs/origin.key;
 
     # Requests can carry large prompts, base64 encoded images and file
     # uploads.
