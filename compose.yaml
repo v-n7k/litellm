@@ -5,6 +5,17 @@ services:
       - ./configs:/app:ro
     environment:
       LITELLM_MASTER_KEY: "${LITELLM_MASTER_KEY:?LITELLM_MASTER_KEY is not set, run ./setup.sh}"
+    healthcheck:
+      # /health/liveliness needs no key and does not call any model provider.
+      # The image has no curl, so the check uses Python.
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # The proxy needs about 20s to boot: check every 2s during that time and
+      # do not count failures.
+      start_period: 60s
+      start_interval: 2s
     restart: unless-stopped
 
   nginx:
@@ -16,5 +27,8 @@ services:
     environment:
       LITELLM_DOMAIN: "${LITELLM_DOMAIN:?LITELLM_DOMAIN is not set in .env}"
     depends_on:
-      - litellm
+      # Start nginx only once the proxy answers, so no request hits a 502
+      # while LiteLLM is still booting.
+      litellm:
+        condition: service_healthy
     restart: unless-stopped
