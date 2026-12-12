@@ -6,6 +6,22 @@
 
 server_tokens off;
 
+# Pass request headers whose name contains an underscore. nginx drops them
+# silently by default.
+underscores_in_headers on;
+
+# Accept request header lines up to 16k, the same limit LiteLLM's own server
+# has for request headers (nginx default is 8k per line).
+large_client_header_buffers 4 16k;
+
+# WebSocket support (LiteLLM realtime and /v1/responses WebSocket sessions):
+# forward the Upgrade handshake when the client asks for one, otherwise send
+# an empty Connection header so plain HTTP requests are unaffected.
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+
 # Catch-all: any request whose Host is not LITELLM_DOMAIN, including requests
 # made to the bare IP address. 444 closes the connection without sending a
 # response.
@@ -19,8 +35,9 @@ server {
     listen 80;
     server_name ${LITELLM_DOMAIN};
 
-    # Requests can carry large prompts and base64 encoded images.
-    client_max_body_size 50m;
+    # Requests can carry large prompts, base64 encoded images and file
+    # uploads.
+    client_max_body_size 500m;
 
     # Resolve the litellm service through Docker's DNS on each request (cached
     # for 10s) instead of once at startup, so nginx starts even when litellm is
@@ -33,17 +50,30 @@ server {
         # are passed through unchanged.
         proxy_pass $litellm_upstream;
 
+        # All client request headers (Authorization, x-api-key, anthropic-*,
+        # x-litellm-*, ...) and all LiteLLM response headers are passed through
+        # by default. Only the headers below are set or replaced.
         proxy_http_version 1.1;
-        proxy_set_header Connection "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
         proxy_set_header Host $host;
+
+        # Original client address and public origin. LiteLLM reads these only
+        # when general_settings.use_x_forwarded_for is enabled.
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
 
-        # Streamed model responses must reach the client as they are produced,
-        # and a single response can take minutes.
+        # Streamed model responses must reach the client as they are produced.
         proxy_buffering off;
-        proxy_read_timeout 600s;
-        proxy_send_timeout 600s;
+
+        # Maximum silence between two reads or writes on the upstream
+        # connection. A non-streamed model call sends nothing until it is
+        # done, and an idle WebSocket session can live for up to an hour, so
+        # nginx must not give up before LiteLLM does.
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
     }
 }
