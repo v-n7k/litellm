@@ -23,6 +23,10 @@
 #                            Docker is installed.
 #   reboot_pending           optional: true when installed updates take effect
 #                            only after a reboot
+#   docker_conflict_hint     optional: called when Docker's packages could not
+#                            be installed. Says what stands in the way and
+#                            returns true, or returns false when it cannot
+#                            tell.
 #
 # The package manager is always called with -y, so the scripts ask no
 # questions. The only prompt that can appear is sudo asking for the password.
@@ -204,9 +208,11 @@ ensure_docker_packages() {
   docker_repo_setup
   if ! install_packages "${missing[@]}"; then
     error "Could not install: ${missing[*]}"
-    error "If the package manager reports a conflict, an unofficial Docker package is"
-    error "installed (docker.io, podman-docker, containerd, runc). Remove it and run this"
-    error "script again."
+    if ! { declare -F docker_conflict_hint >/dev/null && docker_conflict_hint; }; then
+      error "If the package manager reports a conflict, an unofficial Docker package is"
+      error "installed (docker.io, podman-docker, containerd, runc). Remove it and run this"
+      error "script again."
+    fi
     exit 1
   fi
 }

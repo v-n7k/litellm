@@ -46,11 +46,17 @@ Buildx plugins, starts the Docker service and makes it start at boot.
 
 | System | Script |
 |---|---|
+| Debian 12 (bookworm) | `./install/debian12.sh` |
 | Debian 13 (trixie) | `./install/debian13.sh` |
+| Ubuntu 22.04 (jammy) | `./install/ubuntu22.sh` |
 | Ubuntu 24.04 (noble) | `./install/ubuntu24.sh` |
 | Ubuntu 26.04 (resolute) | `./install/ubuntu26.sh` |
+| AlmaLinux 9 | `./install/alma9.sh` |
 | AlmaLinux 10 | `./install/alma10.sh` |
+| CentOS Stream 9 | `./install/centos9.sh` |
 | CentOS Stream 10 | `./install/centos10.sh` |
+| Rocky Linux 8 | `./install/rocky8.sh` |
+| Rocky Linux 9 | `./install/rocky9.sh` |
 | Rocky Linux 10 | `./install/rocky10.sh` |
 
 `./setup.sh` can do this for you: when it finds something missing, it asks

@@ -64,6 +64,20 @@ docker_repo_setup() {
   printf '%s\n' "$repo" | write_root_file /etc/yum.repos.d/docker-ce.repo
 }
 
+# Say why Docker's packages could not be installed, when the reason is the
+# package runc. Docker's containerd.io brings its own runc and cannot be
+# installed next to that package. On release 8 Podman and Buildah need it, so
+# Docker cannot be installed on a system that has them. Later releases use
+# crun for them instead.
+docker_conflict_hint() {
+  pkg_installed runc || return 1
+
+  error "The package runc is installed, and Docker's package containerd.io cannot be"
+  error "installed next to it. On release 8 Podman and Buildah need runc, so Docker cannot"
+  error "be installed next to them either. If you do not need them, remove runc together"
+  error "with what depends on it, then run this script again: sudo dnf remove runc"
+}
+
 # True when a kernel module is loaded, or can be loaded, into the running
 # kernel, whose name is given.
 kernel_module_available() {
@@ -133,8 +147,10 @@ EOF
 
 # Docker creates its firewall rules with the iptables command. On these
 # systems iptables works on top of nftables and needs the kernel modules
-# nft_compat and xt_*. Since release 10 they are in the package
-# kernel-modules-extra, which a default installation does not have.
+# nft_compat and xt_*. Releases 8 and 9 have them in the packages that every
+# kernel is installed with, so there is nothing to add there. Since release 10
+# they are in the package kernel-modules-extra, which a default installation
+# does not have.
 #
 # The iptables package and Docker's package both recommend
 # kernel-modules-extra, but that is not enough. dnf can be set up to skip
