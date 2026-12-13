@@ -108,10 +108,12 @@ rights.
    **SSL/TLS → Origin Server → Create Certificate**, include your
    `LITELLM_DOMAIN` in the host names, and save the two PEM blocks as:
 
-   | File | Content |
-   |---|---|
-   | `certs/origin.pem` | Origin Certificate |
-   | `certs/origin.key` | Private Key |
+   | File | Cloudflare box | First line |
+   |---|---|---|
+   | `certs/origin.pem` | Origin Certificate (the public part) | `-----BEGIN CERTIFICATE-----` |
+   | `certs/origin.key` | Private Key | `-----BEGIN PRIVATE KEY-----` |
+
+   Copy each block whole, including its `BEGIN` and `END` lines.
 
    ```bash
    chmod 600 certs/origin.key

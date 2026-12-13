@@ -324,7 +324,9 @@ check_certificate() {
 
   This host:
     1. Save "Origin Certificate" as ${CERT_FILE#"$ROOT_DIR"/}
+       (the public part, starts with -----BEGIN CERTIFICATE-----)
     2. Save "Private Key"        as ${CERT_KEY_FILE#"$ROOT_DIR"/}
+       (the secret part, starts with -----BEGIN PRIVATE KEY-----)
     3. chmod 600 ${CERT_KEY_FILE#"$ROOT_DIR"/}
     4. Allow inbound TCP 443, then: docker compose up -d --wait
 EOF
